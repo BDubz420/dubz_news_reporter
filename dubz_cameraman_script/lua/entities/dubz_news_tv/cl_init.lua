@@ -1,8 +1,5 @@
 include("shared.lua")
 
--- =============================
--- Render target setup
--- =============================
 local RT_SIZE = 1024
 
 function ENT:Initialize()
@@ -14,12 +11,18 @@ function ENT:Initialize()
         "UnlitGeneric",
         {
             ["$basetexture"] = self.RTName,
-            ["$vertexcolor"] = "1",
-            ["$vertexalpha"] = "1"
+            --["$vertexcolor"] = "1",
+            --["$vertexalpha"] = "1"
         }
     )
 
     self.SelectedIndex = 1
+    self.HasLiveFeed = false
+
+    -- Start black
+    render.PushRenderTarget(self.RenderTarget)
+        render.Clear(0, 0, 0, 255, true, true)
+    render.PopRenderTarget()
 end
 
 -- =============================
@@ -41,7 +44,7 @@ local function GetBroadcasters()
 end
 
 -- =============================
--- Render cameraman POV
+-- Render cameraman POV (EXACT EXPOSURE MATCH)
 -- =============================
 function ENT:RenderCameraView(ply)
     if not IsValid(ply) then return end
@@ -49,48 +52,66 @@ function ENT:RenderCameraView(ply)
     local wep = ply:GetActiveWeapon()
     if not IsValid(wep) then return end
 
-    local view = {}
-    view.origin = ply:EyePos()
-    view.angles = ply:EyeAngles()
-    view.fov = LocalPlayer():GetFOV() / math.max(wep:GetZoomMul(), 1)
-    view.drawviewmodel = false
-    view.drawhud = false
-
     render.PushRenderTarget(self.RenderTarget)
-    render.Clear(0, 0, 0, 255, true, true)
 
-    render.RenderView(view)
+        -- Clear to black
+        render.Clear(0, 0, 0, 255, true, true)
+
+        -- 🔑 Correct HDR → LDR conversion (scoped)
+        render.SetToneMappingScaleLinear(Vector(1, 1, 1))
+
+        local ang = ply:EyeAngles()
+        local pos = ply:EyePos()
+            + ang:Forward() * 18   -- forward (main fix)
+            + ang:Right()   * 6    -- shoulder offset
+            + ang:Up()      * -6   -- slightly lower
+
+        render.RenderView({
+            origin = ply:EyePos(),
+            angles = ply:EyeAngles(),
+            fov = ply:GetFOV() / math.max(wep:GetZoomMul(), 1),
+            drawviewmodel = false,
+            drawhud = false
+        })
+
+        -- Restore engine state
+        render.SetToneMappingScaleLinear(Vector(0, 0, 0))
 
     render.PopRenderTarget()
 end
 
 -- =============================
--- Think loop
+-- Think (state control)
 -- =============================
 function ENT:Think()
     local broadcasters = GetBroadcasters()
 
-    if #broadcasters == 0 then return end
+    if #broadcasters == 0 then
+        if self.HasLiveFeed then
+            render.PushRenderTarget(self.RenderTarget)
+                render.Clear(0, 0, 0, 255, true, true)
+            render.PopRenderTarget()
+        end
 
-    -- Clamp selected index
+        self.HasLiveFeed = false
+        return
+    end
+
     self.SelectedIndex = math.Clamp(self.SelectedIndex or 1, 1, #broadcasters)
-
-    local ply = broadcasters[self.SelectedIndex]
-    self:RenderCameraView(ply)
+    self.HasLiveFeed = true
+    self:RenderCameraView(broadcasters[self.SelectedIndex])
 end
 
 -- =============================
--- Draw TV with live feed
+-- Draw TV + LIVE BUG
 -- =============================
 function ENT:Draw()
     self:DrawModel()
-
     if not self.TVMaterial then return end
 
     local pos = self:GetPos()
     local ang = self:GetAngles()
 
-    -- Adjust these per TV model
     local screenPos =
         pos
         + ang:Forward() * 6.2
@@ -102,20 +123,35 @@ function ENT:Draw()
     screenAng:RotateAroundAxis(screenAng:Forward(), 90)
 
     cam.Start3D2D(screenPos, screenAng, 0.065)
+
+        -- Video feed
         surface.SetMaterial(self.TVMaterial)
         surface.SetDrawColor(255, 255, 255, 255)
         surface.DrawTexturedRect(-200, 0, 862, 512)
 
-        if #GetBroadcasters() == 0 then
+        if self.HasLiveFeed then
+            -- 🔴 LIVE bug (top-left)
+            draw.SimpleText(
+                "LIVE",
+                "DermaLarge",
+                -185,
+                10,
+                Color(220, 40, 40),
+                TEXT_ALIGN_LEFT,
+                TEXT_ALIGN_TOP
+            )
+        else
+            -- No signal screen
             draw.SimpleText(
                 "NO SIGNAL",
                 "DermaLarge",
-                256,
+                231,
                 256,
                 Color(255, 80, 80),
                 TEXT_ALIGN_CENTER,
                 TEXT_ALIGN_CENTER
             )
         end
+
     cam.End3D2D()
 end
